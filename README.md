@@ -40,7 +40,7 @@ machine, while still letting it use your local model server and your project fol
 
 ## Prerequisites
 
-- Linux on x86_64 (the files in `gvisor/` are x86_64 builds of gVisor).
+- Linux on x86_64 (the gVisor download below is the x86_64 build).
 - Docker, with Docker Compose 2.24 or newer.
 - Root once, for `install-runtime.sh`.
 - Your user has uid 1000 (`id -u`). The agent runs as uid 1000; with another uid it can't write to
@@ -49,8 +49,19 @@ machine, while still letting it use your local model server and your project fol
 ## Quick start
 
 ```bash
-# one time: register gVisor with Docker (already done on this machine)
+# one time: download gVisor into gvisor/ (not kept in git), then register it with Docker
+mkdir -p gvisor && cd gvisor
+U=https://storage.googleapis.com/gvisor/releases/release/latest/x86_64
+curl -fsSLO $U/gvisor.tar.bz2 && curl -fsSLO $U/gvisor.tar.bz2.sha512
+sha512sum -c gvisor.tar.bz2.sha512 && tar xjf gvisor.tar.bz2 && rm gvisor.tar.bz2
+cd ..
 sudo ./install-runtime.sh
+
+# one time, if the model server needs an API key: store it in a file (see "API key" below)
+mkdir -p ~/.config/sandbox-agent
+install -m 600 /dev/null ~/.config/sandbox-agent/llm.key
+head -n1 > ~/.config/sandbox-agent/llm.key       # paste the key, press Enter
+# then in sandbox.conf, remove the # in front of:  api_key_file = ~/.config/sandbox-agent/llm.key
 
 # edit sandbox.conf, or make one config per project, then:
 ./sandbox.sh pi                                            # or claude / opencode; no command = bash
@@ -146,8 +157,52 @@ api_key_file = ~/.config/sandbox-agent/llm.key
   then have to be an endpoint).
 - `model` becomes every agent's default model. `model_url` without `model`: opencode and Pi start
   with no model configured.
-- The key is read from `api_key_file` and given to the agents as environment variables, never on a
-  command line. Never put the key itself in the config file. Without a key the agents send `none`.
+
+### API key
+The config never contains the key itself, only the path of a file that holds it. Set it up once:
+
+1. **Put the key in a file, readable only by you.** The key goes on the first line; nothing else is
+   needed in the file.
+   ```bash
+   mkdir -p ~/.config/sandbox-agent
+   install -m 600 /dev/null ~/.config/sandbox-agent/llm.key   # empty file, mode 600
+   head -n1 > ~/.config/sandbox-agent/llm.key                 # paste the key, press Enter
+   ```
+   This keeps the key out of your shell history (unlike `echo KEY > file`); it does show on screen
+   while you paste. An editor works too.
+2. **Point the config at the file.** In `sandbox.conf` (or your project's config), add or uncomment:
+   ```ini
+   api_key_file = ~/.config/sandbox-agent/llm.key
+   ```
+3. **Check that it is used.** The banner at start shows the file, instead of `none`:
+   ```
+     api key   /home/you/.config/sandbox-agent/llm.key
+   ```
+4. **Check that the server accepts it** (one request; add `-c CONFIG` for another config). The
+   single quotes make `$LLM_API_KEY` expand inside the sandbox, so the key never appears on the
+   host's command line:
+   ```bash
+   ./sandbox.sh -- bash -c 'curl -s -w "\nHTTP %{http_code}\n" -H "Authorization: Bearer $LLM_API_KEY" "$MODEL_URL/v1/models"'
+   ```
+   `HTTP 200` with the model list: the key works. `HTTP 401`: the server rejected it.
+
+**How it reaches the agents:** `sandbox.sh` reads the first line of the file and passes it in the
+environment, never on a command line. Inside the sandbox it is `$LLM_API_KEY`, also exported as
+`ANTHROPIC_API_KEY` and `OPENAI_API_KEY`. Claude Code sends it in an `x-api-key` header; opencode
+and Pi send `Authorization: Bearer <key>`, to `model_url`.
+
+Rules:
+- **One key per config**, for the model server. Projects that need different keys use different
+  key files. Other endpoints get no key from sandbox-agent.
+- The file must exist and its first line must not be empty or contain spaces; `sandbox.sh` stops
+  with an error otherwise. A Windows line ending is ignored.
+- Keep the file outside the shared folders: `sandbox.sh` refuses a key file inside one of the
+  config's writable folders. `~/.config/sandbox-agent/` stays outside them as long as no config
+  shares `~/.config`.
+- **The agent can read the key** (it needs it). Anything running in the sandbox could send it to
+  any allowed endpoint, so use a key that only grants access to the model server.
+- **No `api_key_file`:** the agents send the placeholder `none`, which is fine for servers without
+  a key and gives `401` on servers that need one.
 
 ---
 
@@ -192,7 +247,7 @@ sandbox: config /home/you/.config/sandbox-agent/proj.conf (project sbx-proj-1a2b
 | `error: <config>:N: …` | Line N of the config is wrong; the message says what is expected |
 | `error: … is inside the writable folder …` | Move the config or key file out of the shared folders, or don't share a folder inside another writable one (see Folders) |
 | `unknown or invalid runtime name: runsc` | gVisor isn't registered: `sudo ./install-runtime.sh`, or set `runtime = runc` |
-| Every request fails with `401` | No or wrong key: set `api_key_file`; the banner shows the file used |
+| Every request fails with `401` | No or wrong key. The banner's `api key` line shows `none` when `api_key_file` isn't set; otherwise check the key with step 4 of [API key](#api-key) |
 | `info NAME:PORT: no HTTP answer` in `tests/isolation.sh` | The service isn't running at that `HOST:PORT` (or doesn't speak HTTP); check on the host, e.g. `curl localhost:8081/v1/models` |
 | `relay … is not running` | A relay failed to start: `docker compose -p <project> logs` |
 | Agent hangs or retries | The server returns errors, or `model` isn't what it serves (`curl …/v1/models`) |

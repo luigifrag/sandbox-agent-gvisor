@@ -1,0 +1,7 @@
+# gVisor release binaries (about 180 MB): downloaded, not kept in git (README, Quick start)
+/gvisor/
+# local backups from before the project was in git
+/.backup/
+# the default sandbox.conf shares this folder; what you put in it stays out of git
+/workspace/*
+!/workspace/.gitkeep

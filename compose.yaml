@@ -1,0 +1,73 @@
+# compose.yaml: every container this project runs, with all of its security settings.
+#
+#   agent      the coding agent. gVisor runtime, internal network only, in-memory home.
+#   relay-in   template, one copy per endpoint: internal network, TCP NAME:PORT -> unix socket.
+#   relay-out  template, one copy per endpoint: host network, unix socket -> HOST:PORT.
+#
+# Use it through sandbox.sh. For each endpoint in the config file, sandbox.sh
+# generates a copy of both templates (compose `extends`) that adds only the
+# endpoint's id, port and HOST:PORT. The templates themselves never start
+# (profile "template"). sandbox.sh also passes a project name (-p) per config file.
+# See docs/DESIGN.md.
+
+name: sandbox-agent-unconfigured   # fallback only: sandbox.sh always passes -p
+
+services:
+  agent:
+    image: sandbox-agent:latest     # built by sandbox.sh from ./agent when missing
+    pull_policy: never              # never fetch an image of this name from a registry
+    runtime: ${AGENT_RUNTIME:-runsc}  # gVisor; config "runtime = runc" for debugging only
+    environment:
+      LLM_MODEL: ${LLM_MODEL:-}                 # config: model
+      MODEL_URL: ${MODEL_URL:-}                 # config: model_url
+      LLM_API_KEY: ${LLM_API_KEY:-}             # config: api_key_file (the key itself)
+      SANDBOX_ENDPOINTS: ${SANDBOX_ENDPOINTS:-} # "NAME:PORT ..." for reference inside
+    networks: [sandbox]             # internal only: no route to the internet or the host
+    volumes:
+      # No persistence: the home (configs, sessions, history, plugins) is in
+      # memory and is lost when the container stops. The shared folders are
+      # added by sandbox.sh (-v), one per "folder =" line.
+      - type: tmpfs
+        target: /home/node
+        tmpfs:
+          mode: 01777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stdin_open: true
+    tty: true
+
+  relay-in:                         # template; copies are named epN-NAME-in
+    profiles: [template]
+    image: sandbox-agent-relay:latest
+    pull_policy: never
+    networks: [sandbox]             # the sandbox network only; the socket is its way out
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"   # lets user nobody listen on ports below 1024
+    volumes: [sock:/sock]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    # no restart policy: a relay that dies stays down instead of returning on a new address
+
+  relay-out:                        # template; copies are named epN-NAME-out
+    profiles: [template]
+    image: sandbox-agent-relay:latest
+    pull_policy: never
+    network_mode: host              # so "localhost" is this machine. It listens only on the
+                                    # unix socket, never on a TCP port.
+    volumes: [sock:/sock]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+
+networks:
+  sandbox:
+    internal: true                  # Docker adds no gateway or NAT for this network
+    driver_opts:
+      # Give the host no IPv4 address on this bridge, so the agent cannot reach host
+      # services directly (e.g. anything bound to 0.0.0.0); only the relays. The host
+      # keeps an IPv6 link-local address, but no container here has IPv6.
+      com.docker.network.bridge.inhibit_ipv4: "true"
+
+volumes:
+  sock: {}                          # unix sockets between relay-in and relay-out; never mounted in the agent
